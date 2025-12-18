@@ -1,0 +1,78 @@
+// 3-stage RISC pipeline with IFC Labels
+
+def alu(arg1: int<32>, arg2: int<32>, op: uint<3>, flip: bool): int<32> {
+    uint<5> shamt = cast(arg2{4:0}, uint<5>);
+    if (op == u0<3>) {  // 000 == ADD
+       return (!flip) ? (arg1 + arg2) : (arg1 - arg2);
+    } else {
+        return arg1 & arg2; // Simplified for demo
+    }
+}
+
+pipe cpu(pc: public<int<16>>)
+    [rf: secret<int<32>>[5]<c2,s>(BypassQueue),
+     imem: public<int<32>>[16]<a,a>(Queue),
+     dmem: secret<int<32>>[16]<a,a>] {
+
+    // STAGE 1: FETCH
+    spec_check();
+    start(imem);
+    uint<16> pcaddr = cast(pc, uint<16>);
+    int<32> insn <- imem<a>[pcaddr];
+    end(imem);
+
+    s <- speccall cpu(pc + 1<16>);
+
+    ---
+    // STAGE 2: DECODE & EXECUTE
+    spec_barrier();
+
+    // Control signals extracted from instruction
+    int<7> opcode = insn{6:0};
+    bool done = opcode == 0x6f<7>;
+
+    if (!done) {
+        verify(s, pc + 1<16>);
+    } else {
+        invalidate(s);
+    }
+
+    uint<5> rs1 = cast(insn{19:15}, uint<5>);
+    uint<5> rs2 = cast(insn{24:20}, uint<5>);
+    uint<5> rd = cast(insn{11:7}, uint<5>);
+    bool writerd = (rd != u0<5>);
+
+    // Data from RF is Secret
+    start(rf);
+    secret<int<32>> val1 = rf<a>[rs1];
+    secret<int<32>> val2 = rf<a>[rs2];
+    if (writerd) { reserve(rf[rd], W); }
+    end(rf);
+
+    // ALU operation on secret data
+    secret<int<32>> res = alu(val1, val2, u0<3>, false);
+
+    ---
+    // STAGE 3: WRITEBACK
+
+    if (writerd) {
+        block(rf[rd]);
+        rf[rd] <- res;
+        release(rf[rd]);
+    }
+
+    if (done) {
+        output(true);
+    }
+}
+
+circuit {
+    ti = memory(int<32>, 16);
+    i = Queue(ti);
+    td = memory(int<32>, 16);
+    rf = regfile(int<32>, 5);
+    r = BypassQueue(rf);
+
+    c = new cpu[r, i, td];
+    call c(0<16>);
+}
