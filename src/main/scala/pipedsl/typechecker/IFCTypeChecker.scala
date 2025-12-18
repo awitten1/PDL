@@ -127,14 +127,27 @@ object IFCTypeChecker extends TypeChecks[Id, Type] {
     case ECall(_, _, args, _) =>
        args.map(a => checkExpression(a, env)).foldLeft[Label](LBottom)(_ join _)
 
+    case EToMaybe(exp) => checkExpression(exp, env)
+    case EFromMaybe(exp) => checkExpression(exp, env)
+    case EIsValid(exp) => checkExpression(exp, env)
+
     case _ => LBottom
+  }
+
+  private def getTypeLabel(t: Type): Label = t match {
+    case TMemType(elem, _, _, _, _, _) => t.lbl.getOrElse(LBottom).join(getTypeLabel(elem))
+    case TLockedMemType(mem, _, _) => getTypeLabel(mem)
+    case TReqHandle(tp, _) => getTypeLabel(tp)
+    case TRequestHandle(_, _) => t.lbl.getOrElse(LBottom)
+    case TMaybe(btyp) => getTypeLabel(btyp)
+    case _ => t.lbl.getOrElse(LBottom)
   }
 
   private def getLabel(id: Id, env: Environment[Id, Type]): Label = {
     env.get(id) match {
-      case Some(t) => t.lbl.getOrElse(LBottom)
+      case Some(t) => getTypeLabel(t)
       case None => id.typ match {
-        case Some(t) => t.lbl.getOrElse(LBottom)
+        case Some(t) => getTypeLabel(t)
         case None => LBottom
       }
     }
@@ -142,7 +155,10 @@ object IFCTypeChecker extends TypeChecks[Id, Type] {
 
   private def getLabel(e: Expr, env: Environment[Id, Type]): Label = e match {
     case EVar(id) => getLabel(id, env)
-    case EMemAccess(mem, _, _, _, _, _) => getLabel(mem, env)
+    case EMemAccess(mem, index, _, _, _, _) =>
+      // Writing to memory: location label is the join of memory label and index label
+      // (Index determines WHICH location we write to)
+      getLabel(mem, env).join(checkExpression(index, env))
     case _ => LBottom // Should not happen for LHS
   }
 
